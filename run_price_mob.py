@@ -1,4 +1,5 @@
 import html as html_lib
+import os
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -14,6 +15,10 @@ INR_TO_TWD = 0.3553993
 INR_TO_USD = 0.0107583
 LME_CU_USD_MT = 11843.00
 LME_AL_3M_USD_MT = 2622.50
+
+# 從 GitHub Actions 讀取要抓取的地區，預設 NEW DELHI
+TARGET_CITY = os.environ.get("TARGET_CITY", "NEW DELHI").strip().upper()
+CITY_SLUG = re.sub(r"[^a-z0-9]+", "_", TARGET_CITY.lower()).strip("_")
 
 PRICE_RE = re.compile(r"₹\s*[\d,]+(?:\s*[-–]\s*[\d,]+)?\s*/\s*(?:kg|pcs)", re.I)
 PCT_RE = re.compile(r"[+-]?\d+(?:\.\d+)?%")
@@ -76,22 +81,42 @@ COMP_ITEMS = {
 SUMMARY_PREFIXES = ("Al |", "Co |", "Ir |", "Br |")
 
 
-def fetch_new_delhi_csv(stamp: str) -> Path:
-    print("[1/3] 啟動雲端 Chromium 連線 MetalMandi...", flush=True)
+def select_city(page, target_city: str):
+    """在 MetalMandi 頁面上切換地區（支援 NEW DELHI / AHMEDABAD / KACHCHH）"""
+    print(f"      嘗試切換地區至：{target_city}", flush=True)
+    # 1. 若已經是目標地區就直接略過
+    # 2. 先點開右上角目前顯示的地區選單（常見預設值）
+    current_btn = page.get_by_text(re.compile(r"NEW DELHI|AHMEDABAD|KACHCHH", re.I)).first
+    if current_btn.count():
+        current_btn.click()
+        page.wait_for_timeout(1000)
+
+    # 3. 依序嘗試用 role=option、role=menuitem、或純文字點選目標地區
+    for finder in [
+        lambda: page.get_by_role("option", name=re.compile(rf"^{re.escape(target_city)}$", re.I)),
+        lambda: page.get_by_role("menuitem", name=re.compile(rf"^{re.escape(target_city)}$", re.I)),
+        lambda: page.get_by_text(re.compile(rf"^{re.escape(target_city)}$", re.I)),
+    ]:
+        loc = finder()
+        if loc.count():
+            # 若有多個符合，通常跳出來的選單會在較後面的 DOM 節點
+            loc.last.click()
+            page.wait_for_timeout(1800)
+            print(f"      已點擊地區：{target_city}", flush=True)
+            return
+
+    print(f"      [警告] 找不到 {target_city} 選項，維持原頁面地區", flush=True)
+
+
+def fetch_city_csv(stamp: str) -> Path:
+    print(f"[1/3] 啟動雲端 Chromium 連線 MetalMandi（{TARGET_CITY}）...", flush=True)
     records = []
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page(viewport={"width": 1440, "height": 900})
         page.goto("https://www.metalmandi.in/", wait_until="networkidle", timeout=60000)
 
-        city_btn = page.get_by_text(re.compile(r"NEW DELHI", re.I)).first
-        if city_btn.count():
-            city_btn.click()
-            page.wait_for_timeout(800)
-            opt = page.get_by_role("option", name=re.compile(r"NEW DELHI", re.I))
-            if opt.count():
-                opt.first.click()
-                page.wait_for_timeout(1500)
+        select_city(page, TARGET_CITY)
 
         for tab in ["Copper", "Aluminium", "Iron", "Compressor"]:
             print(f"      抓取分類：{tab}", flush=True)
@@ -117,7 +142,7 @@ def fetch_new_delhi_csv(stamp: str) -> Path:
                 )
                 if item and m_p:
                     records.append({
-                        "city": "NEW DELHI",
+                        "city": TARGET_CITY,
                         "updatedAt": "",
                         "selected_tab": tab,
                         "item": item,
@@ -127,7 +152,7 @@ def fetch_new_delhi_csv(stamp: str) -> Path:
         browser.close()
 
     df = pd.DataFrame(records).drop_duplicates(subset=["selected_tab", "item", "price_raw"])
-    csv_path = OUT_DIR / f"metalmandi_new_delhi_{stamp}.csv"
+    csv_path = OUT_DIR / f"metalmandi_{CITY_SLUG}_{stamp}.csv"
     df.to_csv(csv_path, index=False, encoding="utf-8-sig")
     print(f"[2/3] 已存 CSV（{len(df)} 筆）：{csv_path}", flush=True)
     return csv_path
@@ -249,7 +274,7 @@ def build_pdf(csv_path: Path, stamp_file: str, stamp_title: str) -> Path:
   .foot {{ font-size: 7.5pt; color: #475569; margin-top: 8px; line-height: 1.5; }}
 </style>
 <body>
-  <h2>MetalMandi 綜合行情報價單（NEW DELHI）— {html_lib.escape(stamp_title)}</h2>
+  <h2>MetalMandi 綜合行情報價單（{html_lib.escape(TARGET_CITY)}）— {html_lib.escape(stamp_title)}</h2>
   <div class="meta">
     資料來源：{html_lib.escape(csv_path.name)} ｜
     匯率：1 INR = {INR_TO_TWD:.6f} TWD ｜ 1 INR = {INR_TO_USD:.7f} USD ｜
@@ -270,7 +295,7 @@ def build_pdf(csv_path: Path, stamp_file: str, stamp_title: str) -> Path:
   </div>
 </body></html>"""
 
-    pdf_path = OUT_DIR / f"印度金屬行情({stamp_file}).pdf"
+    pdf_path = OUT_DIR / f"印度金屬行情_{TARGET_CITY}({stamp_file}).pdf"
     render_pdf_with_playwright(html_doc, pdf_path)
     print(f"[3/3] 已產出 PDF：{pdf_path}", flush=True)
     return pdf_path
@@ -280,6 +305,6 @@ if __name__ == "__main__":
     # 強制使用台灣時間 (UTC+8)，避免雲端主機顯示英國時間
     tw_tz = timezone(timedelta(hours=8))
     now = datetime.now(tw_tz)
-    csv_p = fetch_new_delhi_csv(now.strftime("%Y-%m-%d-%H-%M"))
+    csv_p = fetch_city_csv(now.strftime("%Y-%m-%d-%H-%M"))
     pdf_p = build_pdf(csv_p, now.strftime("%Y_%m_%d_%H_%M"), now.strftime("%Y/%m/%d %H:%M"))
     print("DONE:", csv_p, pdf_p, flush=True)
