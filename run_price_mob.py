@@ -6,9 +6,11 @@ from pathlib import Path
 import pandas as pd
 from playwright.sync_api import sync_playwright
 
+# 雲端獨立輸出資料夾，不影響本機原本的 C:\MetalMandi\exports
 OUT_DIR = Path("exports_mob")
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
+# 每次要更新匯率或 LME 基準時，直接在手機 GitHub App 改這四行即可
 INR_TO_TWD = 0.3553993
 INR_TO_USD = 0.0107583
 LME_CU_USD_MT = 11843.00
@@ -103,71 +105,88 @@ def select_city(page, target_city: str):
     matched_responses = []
 
     def on_response(resp):
-        url = resp.url.lower()
-        if any(k in url for k in ("price", "rate", "city", "mandi", "api", "graphql")):
+        if resp.request.resource_type in ("fetch", "xhr"):
             matched_responses.append(f"{resp.status} {resp.url}")
 
     page.on("response", on_response)
     try:
-        # 1. 嘗試點開目前顯示的地區下拉觸發器
-        trigger_info = page.evaluate(
+        # 1. 印出頁面上所有包含城市關鍵字的可見元素（不限 button）
+        debug_els = page.evaluate(
             """() => {
-                const targets = ['NEW DELHI', 'AHMEDABAD', 'KACHCHH'];
-                const els = Array.from(document.querySelectorAll('button, div[role="button"]'));
-                const matches = [];
-                for (const el of els) {
-                    const txt = (el.innerText || '').replace(/\\s+/g, ' ').trim().toUpperCase();
-                    const rect = el.getBoundingClientRect();
-                    const visible = rect.width > 0 && rect.height > 0;
-                    if (visible && targets.some(t => txt === t || txt.startsWith(t + ' '))) {
-                        matches.push({txt, cls: el.className || '', top: rect.top});
-                    }
-                }
-                return matches;
+                const re = /NEW DELHI|AHMEDABAD|KACHCHH/i;
+                return Array.from(document.querySelectorAll('*'))
+                    .filter(el => el.children.length === 0 || el.tagName === 'BUTTON')
+                    .map(el => {
+                        const r = el.getBoundingClientRect();
+                        const t = (el.innerText || '').replace(/\\s+/g, ' ').trim();
+                        return {
+                            tag: el.tagName,
+                            t,
+                            w: Math.round(r.width),
+                            h: Math.round(r.height),
+                            cls: String(el.className || '').slice(0, 60)
+                        };
+                    })
+                    .filter(x => x.w > 0 && x.h > 0 && re.test(x.t))
+                    .slice(0, 20);
             }"""
         )
-        print(f"      [地區切換] 偵測到地區按鈕：{trigger_info}", flush=True)
+        print(f"      [地區切換] 城市相關元素：{debug_els}", flush=True)
 
-        opened = page.evaluate(
-            """() => {
-                const targets = ['NEW DELHI', 'AHMEDABAD', 'KACHCHH'];
-                const els = Array.from(document.querySelectorAll('button, div[role="button"]'));
-                for (const el of els) {
-                    const txt = (el.innerText || '').replace(/\\s+/g, ' ').trim().toUpperCase();
-                    const cls = String(el.className || '');
-                    const rect = el.getBoundingClientRect();
-                    if (rect.width > 0 && rect.height > 0 && targets.includes(txt) && !cls.includes('w-full')) {
-                        el.scrollIntoView({block: 'center'});
-                        el.click();
-                        return txt;
-                    }
-                }
-                return '';
-            }"""
-        )
-        print(f"      [地區切換] 觸發選單結果：{opened or '未命中'}", flush=True)
+        # 2. 嘗試用 Playwright 點開目前顯示的地區選單
+        opened = False
+        for pat in [r"NEW DELHI", r"AHMEDABAD", r"KACHCHH"]:
+            loc = page.locator("button, [role='button']").filter(has_text=re.compile(pat, re.I))
+            for i in range(loc.count()):
+                el = loc.nth(i)
+                try:
+                    if el.is_visible():
+                        el.scroll_into_view_if_needed(timeout=3000)
+                        el.click(force=True, timeout=5000)
+                        opened = True
+                        print(f"      [地區切換] 已點開選單（命中 {pat} idx={i}）", flush=True)
+                        break
+                except Exception:
+                    continue
+            if opened:
+                break
+
         page.wait_for_timeout(1200)
 
-        # 2. 在展開的清單中找目標城市並捲動到可視區點擊
-        clicked = page.evaluate(
-            """(target) => {
-                const btns = Array.from(document.querySelectorAll('button'));
-                for (const btn of btns) {
-                    const txt = (btn.innerText || '').replace(/\\s+/g, ' ').trim().toUpperCase();
-                    const rect = btn.getBoundingClientRect();
-                    if (txt === target && rect.width > 0 && rect.height > 0) {
-                        btn.scrollIntoView({block: 'center'});
-                        btn.click();
-                        return {ok: true, cls: btn.className || ''};
-                    }
-                }
-                return {ok: false, count: btns.length};
-            }""",
-            target,
-        )
-        print(f"      [地區切換] 點擊城市結果：{clicked}", flush=True)
+        # 3. 在展開的清單中找目標城市（優先精準比對，再用包含比對）
+        clicked = False
+        for exact in (True, False):
+            pattern = (
+                re.compile(rf"^\s*{re.escape(target)}\s*$", re.I)
+                if exact
+                else re.compile(re.escape(target), re.I)
+            )
+            candidates = page.locator("button, [role='button'], li, div").filter(has_text=pattern)
+            for i in range(candidates.count() - 1, -1, -1):
+                el = candidates.nth(i)
+                try:
+                    txt = " ".join((el.inner_text(timeout=1000) or "").split()).upper()
+                    if exact and txt != target:
+                        continue
+                    if not el.is_visible():
+                        continue
+                    box = el.bounding_box()
+                    if not box or box["height"] > 80:
+                        continue
+                    el.scroll_into_view_if_needed(timeout=3000)
+                    el.click(force=True, timeout=5000)
+                    clicked = True
+                    print(f"      [地區切換] 已點擊目標城市：{target} (exact={exact}, idx={i})", flush=True)
+                    break
+                except Exception:
+                    continue
+            if clicked:
+                break
 
-        # 3. 等待載入遮罩消失與價格實際變更
+        if not clicked:
+            print(f"      [地區切換][警告] 未點擊到 {target}", flush=True)
+
+        # 4. 等待載入遮罩消失與價格變動
         try:
             page.locator("div.opacity-70").wait_for(state="detached", timeout=10000)
         except Exception:
@@ -181,7 +200,7 @@ def select_city(page, target_city: str):
 
         after_snap = _read_price_snapshot(page)
         print(f"      [地區切換] 切換後：{after_snap}", flush=True)
-        print(f"      [地區切換] 相關網路回應：{matched_responses[-5:]}", flush=True)
+        print(f"      [地區切換] XHR/Fetch 請求：{matched_responses[-8:]}", flush=True)
     except Exception as e:
         print(f"      [地區切換][例外略過] {e}", flush=True)
     finally:
