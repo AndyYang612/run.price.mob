@@ -325,4 +325,21 @@ def build_pdf(csv_path: Path, stamp_file: str, stamp_title: str) -> Path:
         .replace("__STAMP_TITLE__", html_lib.escape(stamp_title))
         .replace("__CSV_NAME__", html_lib.escape(csv_path.name))
         .replace("__INR_TWD__", f"{INR_TO_TWD:.6f}")
-        .replace("__INR_
+        .replace("__INR_USD__", f"{INR_TO_USD:.7f}")
+        .replace("__LME_CU__", f"{LME_CU_USD_MT:,.2f}")
+        .replace("__LME_AL__", f"{LME_AL_3M_USD_MT:,.2f}")
+        .replace("__ROWS__", "".join(keep_rows))
+    )
+
+    pdf_path = OUT_DIR / f"印度金屬行情_{TARGET_CITY}({stamp_file}).pdf"
+    render_pdf_with_playwright(html_doc, pdf_path)
+    print(f"[3/3] 已產出 PDF：{pdf_path}", flush=True)
+    return pdf_path
+
+
+if __name__ == "__main__":
+    tw_tz = timezone(timedelta(hours=8))
+    now = datetime.now(tw_tz)
+    csv_p = fetch_city_csv(now.strftime("%Y-%m-%d-%H-%M"))
+    pdf_p = build_pdf(csv_p, now.strftime("%Y_%m_%d_%H_%M"), now.strftime("%Y/%m/%d %H:%M"))
+    print("DONE:", csv_p, pdf_p, flush=True)
