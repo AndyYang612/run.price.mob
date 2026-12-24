@@ -8,9 +8,11 @@ from urllib.parse import quote
 import pandas as pd
 from playwright.sync_api import sync_playwright
 
+# 雲端獨立輸出資料夾，不影響本機原本的 C:\MetalMandi\exports
 OUT_DIR = Path("exports_mob")
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
+# 每次要更新匯率或 LME 基準時，直接改這四行即可
 INR_TO_TWD = 0.3553993
 INR_TO_USD = 0.0107583
 LME_CU_USD_MT = 11843.00
@@ -275,3 +277,106 @@ def split_item_and_change(raw_item: str, fallback_pct: str):
     if s.startswith(SUMMARY_PREFIXES):
         return "", ""
     parts = [p.strip() for p in s.split("|") if p.strip()]
+    if not parts:
+        return "", ""
+    item = parts[0]
+    if len(parts) >= 2 and (PCT_RE.search(parts[1]) or "▲" in parts[1] or "▼" in parts[1]):
+        chg = parts[1]
+    else:
+        chg = str(fallback_pct or "").strip()
+    return item, chg
+
+
+def render_pdf_with_playwright(html_str: str, pdf_path: Path):
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.set_content(html_str, wait_until="load")
+        page.pdf(
+            path=str(pdf_path),
+            format="A4",
+            landscape=True,
+            print_background=True,
+            margin={"top": "10mm", "bottom": "10mm", "left": "10mm", "right": "10mm"},
+        )
+        browser.close()
+
+
+def build_pdf(csv_path: Path, stamp_file: str, stamp_title: str) -> Path:
+    df = pd.read_csv(csv_path)
+
+    seen_items = set()
+    keep_rows = []
+    for _, r in df.iterrows():
+        price_raw = str(r.get("price_raw", ""))
+        if "/pcs" in price_raw.lower():
+            continue
+
+        item, chg = split_item_and_change(r.get("item", ""), r.get("change_pct", ""))
+        if not item or item in seen_items:
+            continue
+
+        try:
+            low, high, is_rng = parse_range(price_raw)
+        except ValueError:
+            continue
+
+        avg = (low + high) / 2
+        usd_mt_avg = avg * INR_TO_USD * 1000
+
+        if item in COPPER_ITEMS:
+            cat, lme_lbl, lme_base = "Copper（銅）", "LME Cu", LME_CU_USD_MT
+        elif item in AL_ITEMS:
+            cat, lme_lbl, lme_base = "Aluminium（鋁）", "LME Al", LME_AL_3M_USD_MT
+        elif item in IRON_ITEMS:
+            cat, lme_lbl, lme_base = "Iron / MS（鐵）", "—", None
+        elif item in WIRE_ITEMS:
+            cat, lme_lbl, lme_base = "Wire（電線／D-2601）", "LME Cu", LME_CU_USD_MT
+        elif item in COMP_ITEMS:
+            cat, lme_lbl, lme_base = "Compressor（壓縮機／D-2605）", "LME Cu", LME_CU_USD_MT
+        else:
+            continue
+
+        seen_items.add(item)
+        inr_str = f"₹{low:,.0f}–{high:,.0f}" if is_rng else f"₹{low:,.0f}"
+        twd_str = f"{low * INR_TO_TWD:,.1f}–{high * INR_TO_TWD:,.1f}" if is_rng else f"{low * INR_TO_TWD:,.1f}"
+        usd_str = f"${low * INR_TO_USD * 1000:,.0f}–{high * INR_TO_USD * 1000:,.0f}" if is_rng else f"${low * INR_TO_USD * 1000:,.0f}"
+        pct_lme = f"{usd_mt_avg / lme_base * 100:.1f}%" if lme_base else "—"
+        note = NOTES.get(item, "")
+
+        cls = "pos" if "▲" in chg else ("neg" if "▼" in chg else "")
+        row_html = (
+            "<tr>"
+            "<td>" + html_lib.escape(cat) + "</td>"
+            "<td>" + html_lib.escape(item) + "</td>"
+            "<td class='num'>" + html_lib.escape(inr_str) + "</td>"
+            "<td class='num " + cls + "'>" + html_lib.escape(chg) + "</td>"
+            "<td class='num'>" + html_lib.escape(twd_str) + "</td>"
+            "<td class='num'>" + html_lib.escape(usd_str) + "</td>"
+            "<td class='center'>" + html_lib.escape(lme_lbl) + "</td>"
+            "<td class='num'>" + html_lib.escape(pct_lme) + "</td>"
+            "<td>" + html_lib.escape(note) + "</td>"
+            "</tr>"
+        )
+        keep_rows.append(row_html)
+
+    if not keep_rows:
+        keep_rows.append(
+            "<tr><td colspan='9' class='center'>本次未比對到符合品項的報價，請查看 raw JSON 或 log</td></tr>"
+        )
+
+    print(f"      比對完成，保留 {len(keep_rows)} 筆報價", flush=True)
+
+    html_template = """<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8">
+<style>
+  body { font-family: "Noto Sans CJK TC", "Microsoft JhengHei", sans-serif; font-size: 8.5pt; color: #1E293B; }
+  h2 { color: #0B4F3F; margin: 0 0 4px 0; }
+  .meta { font-size: 7.8pt; color: #475569; margin-bottom: 8px; }
+  table { width: 100%; border-collapse: collapse; }
+  th { background: #0B4F3F; color: #fff; padding: 5px; border: 0.5px solid #0B4F3F; font-size: 8pt; }
+  td { padding: 3.5px 5px; border: 0.5px solid #CBD5E1; }
+  tr:nth-child(even) td { background: #F4F8F6; }
+  .num { text-align: right; white-space: nowrap; }
+  .center { text-align: center; white-space:
