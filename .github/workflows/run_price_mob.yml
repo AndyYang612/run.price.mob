@@ -43,24 +43,33 @@ jobs:
             --title "MetalMandi 最新 PDF（$(date -u -d '+8 hours' '+%Y-%m-%d %H:%M') TST）" \
             --notes "NEW DELHI 最新金屬行情報價單（僅 PDF）"
 
-      - name: 推播 Release 頁面連結到 LINE（需先設定 Secrets）
+      - name: 推播 PDF 檔案本身到 LINE（需先設定 Secrets）
         if: env.LINE_CHANNEL_TOKEN != '' && env.LINE_USER_ID != ''
         env:
           LINE_CHANNEL_TOKEN: ${{ secrets.LINE_CHANNEL_TOKEN }}
           LINE_USER_ID: ${{ secrets.LINE_USER_ID }}
         run: |
-          RELEASE_URL="https://github.com/${{ github.repository }}/releases/tag/latest"
+          PDF_PATH=$(ls -t exports_mob/*.pdf | head -n 1)
+          PDF_NAME=$(basename "$PDF_PATH")
+          ENCODED_NAME=$(python3 -c "import urllib.parse, sys; print(urllib.parse.quote(sys.argv[1]))" "$PDF_NAME")
+          FILE_URL="https://github.com/${{ github.repository }}/releases/download/latest/${ENCODED_NAME}"
+          echo "推播網址：$FILE_URL"
           python3 -c "
-          import os, requests
+          import os, sys, requests
+          pdf_name, file_url = sys.argv[1], sys.argv[2]
           url = 'https://api.line.me/v2/bot/message/push'
-          headers = {'Authorization': f'Bearer {os.environ[\"LINE_CHANNEL_TOKEN\"]}', 'Content-Type': 'application/json'}
+          headers = {
+              'Authorization': f'Bearer {os.environ[\"LINE_CHANNEL_TOKEN\"]}',
+              'Content-Type': 'application/json'
+          }
           payload = {
               'to': os.environ['LINE_USER_ID'],
               'messages': [{
-                  'type': 'text',
-                  'text': '印度金屬行情 PDF 已產出（點開後進 Assets 點 PDF，再按分享存到 Keep）：\n${RELEASE_URL}'
+                  'type': 'file',
+                  'title': pdf_name,
+                  'originalContentUrl': file_url
               }]
           }
           r = requests.post(url, headers=headers, json=payload, timeout=20)
           print('LINE push status:', r.status_code, r.text)
-          "
+          " "$PDF_NAME" "$FILE_URL"
