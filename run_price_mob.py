@@ -78,74 +78,88 @@ COMP_ITEMS = {
 SUMMARY_PREFIXES = ("Al |", "Co |", "Ir |", "Br |")
 
 
-def _read_laal_maal_price(page) -> str:
+def _read_price_snapshot(page) -> str:
     body = page.locator("body").inner_text(timeout=3000) or ""
-    m = re.search(r"Laal Maal[^\n₹]*₹\s*[\d,]+(?:\s*[-–]\s*[\d,]+)?\s*/\s*kg", body, re.I)
-    return re.sub(r"\s+", " ", m.group(0)) if m else "未抓到"
+    m = re.search(
+        r"Laal Maal[\s\S]{0,80}?(₹\s*[\d,]+(?:\s*[-–]\s*[\d,]+)?\s*/\s*kg)",
+        body,
+        re.I,
+    )
+    if m:
+        return f"Laal Maal {re.sub(r'\\s+', ' ', m.group(1))}"
+    prices = PRICE_RE.findall(body)
+    return " / ".join(prices[:3]) if prices else "未抓到"
 
 
 def select_city(page, target_city: str):
     target = target_city.strip().upper()
-    before_price = _read_laal_maal_price(page)
-    print(f"      [地區切換] 目標：{target}（切換前 Laal Maal：{before_price}）", flush=True)
+    before_snap = _read_price_snapshot(page)
+    print(f"      [地區切換] 目標：{target}（切換前：{before_snap}）", flush=True)
 
     try:
-        # 1. 點開目前顯示的地區下拉按鈕（排除城市清單內的 button）
-        triggers = page.locator("button").filter(
-            has_text=re.compile(r"^(NEW DELHI|AHMEDABAD|KACHCHH)$", re.I)
-        )
+        # 1. 點開目前顯示的地區下拉按鈕（避開下拉清單內 w-full text-left 項目）
         opened = False
-        for i in range(triggers.count()):
-            btn = triggers.nth(i)
+        buttons = page.locator("button")
+        for i in range(buttons.count()):
+            btn = buttons.nth(i)
             if not btn.is_visible():
                 continue
+            txt = " ".join((btn.inner_text(timeout=1500) or "").split()).upper()
             cls = btn.get_attribute("class") or ""
-            if "text-left" in cls and "w-full" in cls:
-                continue
-            btn.scroll_into_view_if_needed(timeout=3000)
-            btn.click(timeout=5000)
-            opened = True
-            break
+            if txt in ("NEW DELHI", "AHMEDABAD", "KACHCHH") and "w-full" not in cls:
+                btn.scroll_into_view_if_needed(timeout=3000)
+                btn.click(timeout=5000)
+                opened = True
+                break
 
         if not opened:
             fallback = page.get_by_text(re.compile(r"NEW DELHI|AHMEDABAD|KACHCHH", re.I)).first
             fallback.click(timeout=5000)
 
-        page.wait_for_timeout(800)
+        page.wait_for_timeout(900)
 
-        # 2. 在下拉選單中精準鎖定目標城市的 <button>
+        # 2. 點選目標城市按鈕（優先挑清單內 w-full 的按鈕）
         city_btns = page.locator("button").filter(
             has_text=re.compile(rf"^\s*{re.escape(target)}\s*$", re.I)
         )
-        clicked = False
+        clicked_btn = None
         for i in range(city_btns.count()):
             btn = city_btns.nth(i)
             if not btn.is_visible():
                 continue
-            btn.scroll_into_view_if_needed(timeout=3000)
-            btn.click(timeout=5000)
-            clicked = True
-            print(f"      [地區切換] 已點擊城市按鈕：{target}", flush=True)
-            break
+            cls = btn.get_attribute("class") or ""
+            if "w-full" in cls:
+                clicked_btn = btn
+                break
+        if clicked_btn is None:
+            for i in range(city_btns.count()):
+                btn = city_btns.nth(i)
+                if btn.is_visible():
+                    clicked_btn = btn
+                    break
 
-        if not clicked:
+        if clicked_btn is None:
             print(f"      [地區切換][警告] 找不到可見的 {target} 按鈕", flush=True)
             return
 
-        # 3. 等待 opacity-70 載入遮罩結束與價格實際變動
+        clicked_btn.scroll_into_view_if_needed(timeout=3000)
+        clicked_btn.click(timeout=5000)
+        print(f"      [地區切換] 已點擊城市按鈕：{target}", flush=True)
+
+        # 3. 等待 opacity-70 遮罩結束與報價實際變更
         try:
             page.locator("div.opacity-70").wait_for(state="detached", timeout=10000)
         except Exception:
             pass
 
-        for _ in range(12):
+        for _ in range(16):
             page.wait_for_timeout(500)
-            now_price = _read_laal_maal_price(page)
-            if now_price != "未抓到" and (target == "NEW DELHI" or now_price != before_price):
+            now_snap = _read_price_snapshot(page)
+            if now_snap != "未抓到" and (target == "NEW DELHI" or now_snap != before_snap):
                 break
 
-        after_price = _read_laal_maal_price(page)
-        print(f"      [地區切換] 切換後 Laal Maal：{after_price}", flush=True)
+        after_snap = _read_price_snapshot(page)
+        print(f"      [地區切換] 切換後：{after_snap}", flush=True)
     except Exception as e:
         print(f"      [地區切換][例外略過] {e}", flush=True)
 
