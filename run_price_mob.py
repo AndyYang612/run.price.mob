@@ -268,6 +268,24 @@ def fetch_city_csv(stamp: str) -> Path:
                         json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
                     )
                     break
+                else:
+                    d = data.get("data") if isinstance(data, dict) else {}
+                    if isinstance(d, dict):
+                        cats = d.get("dashboardMaterialPricing") or []
+                        cat0 = cats[0] if isinstance(cats, list) and cats else {}
+                        subs = (cat0.get("subcategories") or []) if isinstance(cat0, dict) else []
+                        sub0 = subs[0] if isinstance(subs, list) and subs else None
+                        print(
+                            "      [API_DEBUG]",
+                            "data_keys=", list(d.keys()),
+                            "cats_len=", len(cats) if isinstance(cats, list) else type(cats),
+                            "cat0_keys=", list(cat0.keys()) if isinstance(cat0, dict) else None,
+                            "cat0_name=", cat0.get("category_name") if isinstance(cat0, dict) else None,
+                            "sub0=", sub0,
+                            flush=True,
+                        )
+                    else:
+                        print("      [API_DEBUG] raw_type=", type(data), str(data)[:300], flush=True)
 
         if not records:
             print("      [備援] API 未取得結構化報價，改由 DOM 卡片擷取", flush=True)
