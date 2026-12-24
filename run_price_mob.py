@@ -338,4 +338,82 @@ def build_pdf(csv_path: Path, stamp_file: str, stamp_title: str) -> Path:
         if "/pcs" in price_raw.lower():
             continue
 
-        item, chg = split_item
+        item, chg = split_item_and_change(r.get("item", ""), r.get("change_pct", ""))
+        if not item or item in seen_items:
+            continue
+
+        try:
+            low, high, is_rng = parse_range(price_raw)
+        except ValueError:
+            continue
+
+        avg = (low + high) / 2
+        usd_mt_avg = avg * INR_TO_USD * 1000
+
+        if item in COPPER_ITEMS:
+            cat, lme_lbl, lme_base = "Copper（銅）", "LME Cu", LME_CU_USD_MT
+        elif item in AL_ITEMS:
+            cat, lme_lbl, lme_base = "Aluminium（鋁）", "LME Al", LME_AL_3M_USD_MT
+        elif item in IRON_ITEMS:
+            cat, lme_lbl, lme_base = "Iron / MS（鐵）", "—", None
+        elif item in WIRE_ITEMS:
+            cat, lme_lbl, lme_base = "Wire（電線／D-2601）", "LME Cu", LME_CU_USD_MT
+        elif item in COMP_ITEMS:
+            cat, lme_lbl, lme_base = "Compressor（壓縮機／D-2605）", "LME Cu", LME_CU_USD_MT
+        else:
+            continue
+
+        seen_items.add(item)
+        inr_str = f"₹{low:,.0f}–{high:,.0f}" if is_rng else f"₹{low:,.0f}"
+        twd_str = f"{low * INR_TO_TWD:,.1f}–{high * INR_TO_TWD:,.1f}" if is_rng else f"{low * INR_TO_TWD:,.1f}"
+        usd_str = f"${low * INR_TO_USD * 1000:,.0f}–{high * INR_TO_USD * 1000:,.0f}" if is_rng else f"${low * INR_TO_USD * 1000:,.0f}"
+        pct_lme = f"{usd_mt_avg / lme_base * 100:.1f}%" if lme_base else "—"
+        note = NOTES.get(item, "")
+
+        cls = "pos" if "▲" in chg else ("neg" if "▼" in chg else "")
+        row_html = (
+            "<tr>"
+            "<td>" + html_lib.escape(cat) + "</td>"
+            "<td>" + html_lib.escape(item) + "</td>"
+            "<td class='num'>" + html_lib.escape(inr_str) + "</td>"
+            "<td class='num " + cls + "'>" + html_lib.escape(chg) + "</td>"
+            "<td class='num'>" + html_lib.escape(twd_str) + "</td>"
+            "<td class='num'>" + html_lib.escape(usd_str) + "</td>"
+            "<td class='center'>" + html_lib.escape(lme_lbl) + "</td>"
+            "<td class='num'>" + html_lib.escape(pct_lme) + "</td>"
+            "<td>" + html_lib.escape(note) + "</td>"
+            "</tr>"
+        )
+        keep_rows.append(row_html)
+
+    if not keep_rows:
+        keep_rows.append(
+            "<tr><td colspan='9' class='center'>本次未比對到符合品項的報價，請查看 raw JSON 或 log</td></tr>"
+        )
+
+    print(f"      比對完成，保留 {len(keep_rows)} 筆報價", flush=True)
+
+    html_doc = (
+        HTML_TEMPLATE
+        .replace("__TARGET_CITY__", html_lib.escape(TARGET_CITY))
+        .replace("__STAMP_TITLE__", html_lib.escape(stamp_title))
+        .replace("__CSV_NAME__", html_lib.escape(csv_path.name))
+        .replace("__INR_TWD__", f"{INR_TO_TWD:.6f}")
+        .replace("__INR_USD__", f"{INR_TO_USD:.7f}")
+        .replace("__LME_CU__", f"{LME_CU_USD_MT:,.2f}")
+        .replace("__LME_AL__", f"{LME_AL_3M_USD_MT:,.2f}")
+        .replace("__ROWS__", "".join(keep_rows))
+    )
+
+    pdf_path = OUT_DIR / f"印度金屬行情_{TARGET_CITY}({stamp_file}).pdf"
+    render_pdf_with_playwright(html_doc, pdf_path)
+    print(f"[3/3] 已產出 PDF：{pdf_path}", flush=True)
+    return pdf_path
+
+
+if __name__ == "__main__":
+    tw_tz = timezone(timedelta(hours=8))
+    now = datetime.now(tw_tz)
+    csv_p = fetch_city_csv(now.strftime("%Y-%m-%d-%H-%M"))
+    pdf_p = build_pdf(csv_p, now.strftime("%Y_%m_%d_%H_%M"), now.strftime("%Y/%m/%d %H:%M"))
+    print("DONE:", csv_p, pdf_p, flush=True)
