@@ -1,0 +1,37 @@
+name: run.price.mob
+
+on:
+  workflow_dispatch:
+
+jobs:
+  run-price-mob:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 讀取程式碼
+        uses: actions/checkout@v4
+
+      - name: 安裝 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 安裝繁體中文字型
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-noto-cjk
+
+      - name: 安裝套件與 Playwright Chromium
+        run: |
+          pip install pandas playwright
+          playwright install chromium
+          playwright install-deps chromium
+
+      - name: 執行 run_price_mob.py
+        run: python run_price_mob.py
+
+      - name: 匯出 PDF 與 CSV
+        uses: actions/upload-artifact@v4
+        with:
+          name: run-price-mob-output
+          path: exports_mob/*
+          retention-days: 14
