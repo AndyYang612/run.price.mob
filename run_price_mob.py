@@ -263,10 +263,66 @@ def build_pdf(csv_path: Path, stamp_file: str, stamp_title: str) -> Path:
         note = NOTES.get(item, "")
 
         cls = "pos" if "▲" in chg else ("neg" if "▼" in chg else "")
-        keep_rows.append(
+        row_html = (
             "<tr>"
-            f"<td>{html_lib.escape(cat)}</td>"
-            f"<td>{html_lib.escape(item)}</td>"
-            f"<td class='num'>{html_lib.escape(inr_str)}</td>"
-            f"<td class='num {cls}'>{html_lib.escape(chg)}</td>"
-            f"<td class='num'>{html_
+            "<td>" + html_lib.escape(cat) + "</td>"
+            "<td>" + html_lib.escape(item) + "</td>"
+            "<td class='num'>" + html_lib.escape(inr_str) + "</td>"
+            "<td class='num " + cls + "'>" + html_lib.escape(chg) + "</td>"
+            "<td class='num'>" + html_lib.escape(twd_str) + "</td>"
+            "<td class='num'>" + html_lib.escape(usd_str) + "</td>"
+            "<td class='center'>" + html_lib.escape(lme_lbl) + "</td>"
+            "<td class='num'>" + html_lib.escape(pct_lme) + "</td>"
+            "<td>" + html_lib.escape(note) + "</td>"
+            "</tr>"
+        )
+        keep_rows.append(row_html)
+
+    print(f"      比對完成，保留 {len(keep_rows)} 筆報價", flush=True)
+
+    html_template = """<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8">
+<style>
+  body { font-family: "Noto Sans CJK TC", "Microsoft JhengHei", sans-serif; font-size: 8.5pt; color: #1E293B; }
+  h2 { color: #0B4F3F; margin: 0 0 4px 0; }
+  .meta { font-size: 7.8pt; color: #475569; margin-bottom: 8px; }
+  table { width: 100%; border-collapse: collapse; }
+  th { background: #0B4F3F; color: #fff; padding: 5px; border: 0.5px solid #0B4F3F; font-size: 8pt; }
+  td { padding: 3.5px 5px; border: 0.5px solid #CBD5E1; }
+  tr:nth-child(even) td { background: #F4F8F6; }
+  .num { text-align: right; white-space: nowrap; }
+  .center { text-align: center; white-space: nowrap; }
+  .pos { color: #047857; }
+  .neg { color: #B91C1C; }
+  .foot { font-size: 7.5pt; color: #475569; margin-top: 8px; line-height: 1.5; }
+</style>
+<body>
+  <h2>MetalMandi 綜合行情報價單（__TARGET_CITY__）— __STAMP_TITLE__</h2>
+  <div class="meta">
+    資料來源：__CSV_NAME__ ｜
+    匯率：1 INR = __INR_TWD__ TWD ｜ 1 INR = __INR_USD__ USD ｜
+    LME 銅基準：USD $__LME_CU__/MT ｜ LME 鋁 3M 基準：USD $__LME_AL__/MT
+  </div>
+  <table>
+    <thead>
+      <tr>
+        <th>大類</th><th>品項</th><th>₹/kg</th><th>漲跌</th>
+        <th>TWD/kg</th><th>USD/MT</th><th>LME</th><th>佔 LME %</th><th>D 代碼／備註</th>
+      </tr>
+    </thead>
+    <tbody>__ROWS__</tbody>
+  </table>
+  <div class="foot">
+    註記：D-2604（整顆含殼馬達）需依銅／鋁／鐵比例折算並扣除絕緣與油脂損耗；D-2527 鐵系僅作地板價參考；
+    D-2603、D-2528、D-2509、D-2507、D-2502、D-2503 需另行拆解或專案詢價。
+  </div>
+</body></html>"""
+
+    html_doc = (
+        html_template
+        .replace("__TARGET_CITY__", html_lib.escape(TARGET_CITY))
+        .replace("__STAMP_TITLE__", html_lib.escape(stamp_title))
+        .replace("__CSV_NAME__", html_lib.escape(csv_path.name))
+        .replace("__INR_TWD__", f"{INR_TO_TWD:.6f}")
+        .replace("__INR_
