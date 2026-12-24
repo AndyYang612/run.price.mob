@@ -3,6 +3,9 @@ name: run.price.mob
 on:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   run-price-mob:
     runs-on: ubuntu-latest
@@ -22,16 +25,44 @@ jobs:
 
       - name: 安裝套件與 Playwright Chromium
         run: |
-          pip install pandas playwright
+          pip install pandas playwright requests
           playwright install chromium
           playwright install-deps chromium
 
       - name: 執行 run_price_mob.py
         run: python run_price_mob.py
 
-      - name: 匯出 PDF 與 CSV
-        uses: actions/upload-artifact@v4
-        with:
-          name: run-price-mob-output
-          path: exports_mob/*
-          retention-days: 14
+      - name: 僅發布 PDF 到 GitHub Releases（覆蓋 latest）
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          PDF_PATH=$(ls -t exports_mob/*.pdf | head -n 1)
+          echo "發布檔案：$PDF_PATH"
+          gh release delete latest --yes --cleanup-tag 2>/dev/null || true
+          gh release create latest "$PDF_PATH" \
+            --title "MetalMandi 最新 PDF（$(date -u -d '+8 hours' '+%Y-%m-%d %H:%M') TST）" \
+            --notes "NEW DELHI 最新金屬行情報價單（僅 PDF）"
+
+      - name: 推播下載連結到 LINE（需先設定 Secrets）
+        if: env.LINE_CHANNEL_TOKEN != '' && env.LINE_USER_ID != ''
+        env:
+          LINE_CHANNEL_TOKEN: ${{ secrets.LINE_CHANNEL_TOKEN }}
+          LINE_USER_ID: ${{ secrets.LINE_USER_ID }}
+        run: |
+          PDF_NAME=$(basename "$(ls -t exports_mob/*.pdf | head -n 1)")
+          ENCODED_NAME=$(python3 -c "import urllib.parse, sys; print(urllib.parse.quote(sys.argv[1]))" "$PDF_NAME")
+          RELEASE_URL="https://github.com/${{ github.repository }}/releases/download/latest/${ENCODED_NAME}"
+          python3 -c "
+          import os, requests
+          url = 'https://api.line.me/v2/bot/message/push'
+          headers = {'Authorization': f'Bearer {os.environ[\"LINE_CHANNEL_TOKEN\"]}', 'Content-Type': 'application/json'}
+          payload = {
+              'to': os.environ['LINE_USER_ID'],
+              'messages': [{
+                  'type': 'text',
+                  'text': '印度金屬行情 PDF 已產出（點開後按分享可存到 Keep）：\n${RELEASE_URL}'
+              }]
+          }
+          r = requests.post(url, headers=headers, json=payload, timeout=20)
+          print('LINE push status:', r.status_code, r.text)
+          "
