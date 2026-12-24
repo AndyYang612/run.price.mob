@@ -94,74 +94,101 @@ def _read_price_snapshot(page) -> str:
 def select_city(page, target_city: str):
     target = target_city.strip().upper()
     before_snap = _read_price_snapshot(page)
-    print(f"      [地區切換] 目標：{target}（切換前：{before_snap}）", flush=True)
+    print(f"      [地區切換] 目標：{target}（切換前：{before_snap}）｜URL：{page.url}", flush=True)
 
+    if target == "NEW DELHI" and "1071" in before_snap:
+        print("      [地區切換] 已在 NEW DELHI，略過切換", flush=True)
+        return
+
+    matched_responses = []
+
+    def on_response(resp):
+        url = resp.url.lower()
+        if any(k in url for k in ("price", "rate", "city", "mandi", "api", "graphql")):
+            matched_responses.append(f"{resp.status} {resp.url}")
+
+    page.on("response", on_response)
     try:
-        # 1. 點開目前顯示的地區下拉按鈕（避開下拉清單內 w-full text-left 項目）
-        opened = False
-        buttons = page.locator("button")
-        for i in range(buttons.count()):
-            btn = buttons.nth(i)
-            if not btn.is_visible():
-                continue
-            txt = " ".join((btn.inner_text(timeout=1500) or "").split()).upper()
-            cls = btn.get_attribute("class") or ""
-            if txt in ("NEW DELHI", "AHMEDABAD", "KACHCHH") and "w-full" not in cls:
-                btn.scroll_into_view_if_needed(timeout=3000)
-                btn.click(timeout=5000)
-                opened = True
-                break
-
-        if not opened:
-            fallback = page.get_by_text(re.compile(r"NEW DELHI|AHMEDABAD|KACHCHH", re.I)).first
-            fallback.click(timeout=5000)
-
-        page.wait_for_timeout(900)
-
-        # 2. 點選目標城市按鈕（優先挑清單內 w-full 的按鈕）
-        city_btns = page.locator("button").filter(
-            has_text=re.compile(rf"^\s*{re.escape(target)}\s*$", re.I)
+        # 1. 嘗試點開目前顯示的地區下拉觸發器
+        trigger_info = page.evaluate(
+            """() => {
+                const targets = ['NEW DELHI', 'AHMEDABAD', 'KACHCHH'];
+                const els = Array.from(document.querySelectorAll('button, div[role="button"]'));
+                const matches = [];
+                for (const el of els) {
+                    const txt = (el.innerText || '').replace(/\\s+/g, ' ').trim().toUpperCase();
+                    const rect = el.getBoundingClientRect();
+                    const visible = rect.width > 0 && rect.height > 0;
+                    if (visible && targets.some(t => txt === t || txt.startsWith(t + ' '))) {
+                        matches.push({txt, cls: el.className || '', top: rect.top});
+                    }
+                }
+                return matches;
+            }"""
         )
-        clicked_btn = None
-        for i in range(city_btns.count()):
-            btn = city_btns.nth(i)
-            if not btn.is_visible():
-                continue
-            cls = btn.get_attribute("class") or ""
-            if "w-full" in cls:
-                clicked_btn = btn
-                break
-        if clicked_btn is None:
-            for i in range(city_btns.count()):
-                btn = city_btns.nth(i)
-                if btn.is_visible():
-                    clicked_btn = btn
-                    break
+        print(f"      [地區切換] 偵測到地區按鈕：{trigger_info}", flush=True)
 
-        if clicked_btn is None:
-            print(f"      [地區切換][警告] 找不到可見的 {target} 按鈕", flush=True)
-            return
+        opened = page.evaluate(
+            """() => {
+                const targets = ['NEW DELHI', 'AHMEDABAD', 'KACHCHH'];
+                const els = Array.from(document.querySelectorAll('button, div[role="button"]'));
+                for (const el of els) {
+                    const txt = (el.innerText || '').replace(/\\s+/g, ' ').trim().toUpperCase();
+                    const cls = String(el.className || '');
+                    const rect = el.getBoundingClientRect();
+                    if (rect.width > 0 && rect.height > 0 && targets.includes(txt) && !cls.includes('w-full')) {
+                        el.scrollIntoView({block: 'center'});
+                        el.click();
+                        return txt;
+                    }
+                }
+                return '';
+            }"""
+        )
+        print(f"      [地區切換] 觸發選單結果：{opened or '未命中'}", flush=True)
+        page.wait_for_timeout(1200)
 
-        clicked_btn.scroll_into_view_if_needed(timeout=3000)
-        clicked_btn.click(timeout=5000)
-        print(f"      [地區切換] 已點擊城市按鈕：{target}", flush=True)
+        # 2. 在展開的清單中找目標城市並捲動到可視區點擊
+        clicked = page.evaluate(
+            """(target) => {
+                const btns = Array.from(document.querySelectorAll('button'));
+                for (const btn of btns) {
+                    const txt = (btn.innerText || '').replace(/\\s+/g, ' ').trim().toUpperCase();
+                    const rect = btn.getBoundingClientRect();
+                    if (txt === target && rect.width > 0 && rect.height > 0) {
+                        btn.scrollIntoView({block: 'center'});
+                        btn.click();
+                        return {ok: true, cls: btn.className || ''};
+                    }
+                }
+                return {ok: false, count: btns.length};
+            }""",
+            target,
+        )
+        print(f"      [地區切換] 點擊城市結果：{clicked}", flush=True)
 
-        # 3. 等待 opacity-70 遮罩結束與報價實際變更
+        # 3. 等待載入遮罩消失與價格實際變更
         try:
             page.locator("div.opacity-70").wait_for(state="detached", timeout=10000)
         except Exception:
             pass
 
-        for _ in range(16):
+        for _ in range(20):
             page.wait_for_timeout(500)
             now_snap = _read_price_snapshot(page)
-            if now_snap != "未抓到" and (target == "NEW DELHI" or now_snap != before_snap):
+            if now_snap != "未抓到" and now_snap != before_snap:
                 break
 
         after_snap = _read_price_snapshot(page)
         print(f"      [地區切換] 切換後：{after_snap}", flush=True)
+        print(f"      [地區切換] 相關網路回應：{matched_responses[-5:]}", flush=True)
     except Exception as e:
         print(f"      [地區切換][例外略過] {e}", flush=True)
+    finally:
+        try:
+            page.remove_listener("response", on_response)
+        except Exception:
+            pass
 
 
 def fetch_city_csv(stamp: str) -> Path:
