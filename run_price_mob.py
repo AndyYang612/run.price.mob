@@ -105,6 +105,52 @@ def _wait_for_city_update(page, before_snap: str, timeout_s: float = 8.0):
     return _read_price_snapshot(page)
 
 
+def _scroll_and_click_city_in_dropdown(page, target_city: str) -> bool:
+    target = target_city.strip().upper()
+    # 先找可捲動的下拉容器，並逐段往下捲動搜尋目標城市
+    for step in range(25):
+        hit = page.evaluate(
+            r"""(target) => {
+                const norm = s => (s || '').replace(/\s+/g, ' ').trim().toUpperCase();
+                const all = Array.from(document.querySelectorAll('div, ul, ol, section, aside'));
+                const containers = all.filter(el => {
+                    const st = getComputedStyle(el);
+                    const r = el.getBoundingClientRect();
+                    const scrollable = (st.overflowY === 'auto' || st.overflowY === 'scroll') && el.scrollHeight > el.clientHeight + 20;
+                    return scrollable && r.width > 120 && r.height > 120 && /PARAGANAS|AGRA|DELHI|AHMEDABAD/i.test(el.innerText || '');
+                });
+                const box = containers[0] || null;
+                const pool = box ? Array.from(box.querySelectorAll('button, [role="option"], li, a, div')) : Array.from(document.querySelectorAll('button, [role="option"], li, a'));
+                for (const el of pool) {
+                    if (el.children.length > 2) continue;
+                    const txt = norm(el.innerText);
+                    if (txt === target) {
+                        el.scrollIntoView({block: 'center'});
+                        const r = el.getBoundingClientRect();
+                        if (r.width > 0 && r.height > 0) {
+                            el.click();
+                            return {ok: true, text: txt, x: Math.round(r.x + r.width/2), y: Math.round(r.y + r.height/2), hasBox: !!box};
+                        }
+                    }
+                }
+                if (box) {
+                    const prev = box.scrollTop;
+                    box.scrollTop = Math.min(box.scrollHeight, box.scrollTop + Math.max(180, box.clientHeight * 0.7));
+                    return {ok: false, scrolled: box.scrollTop !== prev, scrollTop: box.scrollTop, scrollHeight: box.scrollHeight};
+                }
+                return {ok: false, scrolled: false, noBox: true};
+            }""",
+            target,
+        )
+        if isinstance(hit, dict) and hit.get("ok"):
+            print(f"      [地區切換] 捲動命中並點擊：{hit}", flush=True)
+            return True
+        if isinstance(hit, dict) and (hit.get("noBox") or not hit.get("scrolled")):
+            break
+        page.wait_for_timeout(120)
+    return False
+
+
 def select_city(page, target_city: str):
     target = target_city.strip().upper()
     before_snap = _read_price_snapshot(page)
@@ -122,37 +168,16 @@ def select_city(page, target_city: str):
 
     page.on("response", on_response)
     try:
-        debug_els = page.evaluate(
-            """() => {
-                const re = /NEW DELHI|AHMEDABAD|KACHCHH|CHANGE CITY/i;
-                return Array.from(document.querySelectorAll('*'))
-                    .filter(el => el.children.length === 0 || el.tagName === 'BUTTON')
-                    .map(el => {
-                        const r = el.getBoundingClientRect();
-                        const t = (el.innerText || '').replace(/\s+/g, ' ').trim();
-                        return {
-                            tag: el.tagName,
-                            t,
-                            w: Math.round(r.width),
-                            h: Math.round(r.height),
-                            cls: String(el.className || '').slice(0, 60)
-                        };
-                    })
-                    .filter(x => x.w > 0 && x.h > 0 && re.test(x.t))
-                    .slice(0, 20);
-            }"""
-        )
-        print(f"      [地區切換] 城市相關元素：{debug_els}", flush=True)
-
+        # 1. 點開地區下拉選單（優先 Change City，其次目前顯示城市按鈕）
         opened = False
-        for pat in [r"NEW DELHI", r"AHMEDABAD", r"KACHCHH", r"Change City"]:
-            loc = page.locator("button, [role='button']").filter(has_text=re.compile(pat, re.I))
-            for i in range(loc.count()):
-                el = loc.nth(i)
+        for pat in [r"Change City", r"NEW DELHI", r"AHMEDABAD", r"KACHCHH"]:
+            trigger = page.locator("button").filter(has_text=re.compile(pat, re.I))
+            for i in range(trigger.count()):
+                btn = trigger.nth(i)
                 try:
-                    if el.is_visible():
-                        el.scroll_into_view_if_needed(timeout=3000)
-                        el.click(force=True, timeout=5000)
+                    if btn.is_visible():
+                        btn.scroll_into_view_if_needed(timeout=3000)
+                        btn.click(timeout=5000)
                         opened = True
                         print(f"      [地區切換] 已點開選單（命中 {pat} idx={i}）", flush=True)
                         break
@@ -161,47 +186,28 @@ def select_city(page, target_city: str):
             if opened:
                 break
 
-        page.wait_for_timeout(1200)
+        page.wait_for_timeout(800)
 
-        clicked = False
-        for exact in (True, False):
-            pattern = (
-                re.compile(rf"^\s*{re.escape(target)}\s*$", re.I)
-                if exact
-                else re.compile(re.escape(target), re.I)
+        # 2. 在浮動捲動清單中找目標城市並點擊
+        clicked = _scroll_and_click_city_in_dropdown(page, target)
+        if not clicked:
+            print(f"      [地區切換][警告] 浮動清單未命中 {target}，改用可見按鈕備援", flush=True)
+            city_loc = page.locator("button, [role='option'], li, a").filter(
+                has_text=re.compile(rf"^\s*{re.escape(target)}\s*$", re.I)
             )
-            candidates = page.locator("button, [role='button'], li, div").filter(has_text=pattern)
-            for i in range(candidates.count() - 1, -1, -1):
-                el = candidates.nth(i)
+            for i in range(city_loc.count()):
+                el = city_loc.nth(i)
                 try:
-                    txt = " ".join((el.inner_text(timeout=1000) or "").split()).upper()
-                    if exact and txt != target:
-                        continue
-                    if not el.is_visible():
-                        continue
-                    box = el.bounding_box()
-                    if not box or box["height"] > 80:
-                        continue
-                    el.scroll_into_view_if_needed(timeout=3000)
-                    try:
-                        with page.expect_response(
-                            lambda r: "dashboard-pricing" in r.url and r.status == 200,
-                            timeout=6000,
-                        ):
-                            el.click(force=True, timeout=5000)
-                    except Exception:
-                        el.click(force=True, timeout=5000)
-                    clicked = True
-                    print(f"      [地區切換] 已點擊目標城市：{target} (exact={exact}, idx={i})", flush=True)
-                    break
+                    if el.is_visible():
+                        el.scroll_into_view_if_needed(timeout=3000)
+                        el.click(timeout=5000)
+                        clicked = True
+                        print(f"      [地區切換] 備援點擊：{target} (idx={i})", flush=True)
+                        break
                 except Exception:
                     continue
-            if clicked:
-                break
 
-        if not clicked:
-            print(f"      [地區切換][警告] 未點擊到 {target}", flush=True)
-
+        # 3. 等待載入遮罩消失與價格變動
         try:
             page.locator("div.opacity-70").wait_for(state="detached", timeout=10000)
         except Exception:
@@ -209,7 +215,7 @@ def select_city(page, target_city: str):
 
         after_snap = _wait_for_city_update(page, before_snap, timeout_s=8.0)
         print(f"      [地區切換] 切換後：{after_snap}", flush=True)
-        print(f"      [地區切換] dashboard-pricing 請求：{matched_responses[-6:]}", flush=True)
+        print(f"      [地區切換] dashboard-pricing 請求：{matched_responses[-8:]}", flush=True)
     except Exception as e:
         print(f"      [地區切換][例外略過] {e}", flush=True)
     finally:
