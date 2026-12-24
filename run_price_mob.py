@@ -116,69 +116,99 @@ HTML_TEMPLATE = (
 
 def _collect_price_rows(payload, city_name: str, tab_hint: str = ""):
     rows = []
+    data = payload.get("data") if isinstance(payload, dict) else payload
+    if not isinstance(data, dict):
+        return rows
 
-    def walk(node, cat_name=""):
+    latest_list = data.get("latestUpdatedMaterialPricing") or []
+    default_updated = ""
+    if isinstance(latest_list, list) and latest_list and isinstance(latest_list[0], dict):
+        default_updated = str(
+            latest_list[0].get("Latest_created_time")
+            or latest_list[0].get("latest_created_time")
+            or ""
+        ).strip()
+
+    def fmt_price(node: dict) -> str:
+        for k in ("price_raw", "priceRange", "price_range", "rate_text", "display_price"):
+            v = node.get(k)
+            if v is not None and str(v).strip():
+                s = str(v).strip()
+                return s if "₹" in s else f"₹{s} /kg"
+
+        unit = str(node.get("unit") or node.get("uom") or "kg").strip()
+        raw = None
+        for k in ("price", "rate", "minPrice", "min_price", "todayPrice", "current_price"):
+            v = node.get(k)
+            if v is not None and not isinstance(v, (dict, list)) and str(v).strip():
+                raw = str(v).strip()
+                break
+        if raw is None:
+            return ""
+        if raw.startswith("₹"):
+            return re.sub(r"\s+", " ", raw)
+        max_p = node.get("maxPrice") or node.get("max_price")
+        if max_p is not None and str(max_p).strip() and str(max_p) != raw:
+            return f"₹{raw}-{str(max_p).strip()} /{unit}"
+        return f"₹{raw} /{unit}"
+
+    def fmt_change(node: dict) -> str:
+        for k in ("change_pct", "changePct", "changePercent", "percentage_change", "change", "delta"):
+            v = node.get(k)
+            if v is not None and not isinstance(v, (dict, list)) and str(v).strip():
+                return str(v).strip()
+        return ""
+
+    def walk_sub(node, cat_name: str):
         if isinstance(node, list):
-            for item in node:
-                walk(item, cat_name)
+            for entry in node:
+                walk_sub(entry, cat_name)
             return
         if not isinstance(node, dict):
             return
 
-        current_cat = str(
-            node.get("category")
-            or node.get("categoryName")
-            or node.get("catName")
-            or node.get("group")
-            or cat_name
-            or tab_hint
-        ).strip()
-
         name = (
-            node.get("item")
+            node.get("subcategory_name")
+            or node.get("sub_category_name")
+            or node.get("item_name")
+            or node.get("material_name")
             or node.get("name")
-            or node.get("metalName")
-            or node.get("productName")
             or node.get("title")
         )
-        price = (
-            node.get("price")
-            or node.get("rate")
-            or node.get("priceRaw")
-            or node.get("minPrice")
-        )
-        unit = str(node.get("unit") or "kg").strip()
-
-        if name and price is not None and not isinstance(price, (dict, list)):
-            p_str = str(price).strip()
-            if not p_str.startswith("₹"):
-                max_p = node.get("maxPrice")
-                if max_p is not None and str(max_p).strip() and str(max_p) != str(price):
-                    p_str = f"₹{p_str}-{str(max_p).strip()} /{unit}"
-                else:
-                    p_str = f"₹{p_str} /{unit}"
-            chg = str(
-                node.get("changePct")
-                or node.get("change_pct")
-                or node.get("change")
-                or node.get("delta")
-                or ""
+        price_str = fmt_price(node)
+        if name and price_str:
+            updated = str(
+                node.get("updatedAt")
+                or node.get("updated_at")
+                or node.get("Latest_created_time")
+                or default_updated
             ).strip()
-            updated = str(node.get("updatedAt") or node.get("updated_at") or "").strip()
             rows.append({
                 "city": city_name,
                 "updatedAt": updated,
-                "selected_tab": current_cat,
+                "selected_tab": cat_name or tab_hint,
                 "item": str(name).strip(),
-                "price_raw": re.sub(r"\s+", " ", p_str),
-                "change_pct": chg,
+                "price_raw": re.sub(r"\s+", " ", price_str),
+                "change_pct": fmt_change(node),
             })
 
-        for v in node.values():
-            if isinstance(v, (dict, list)):
-                walk(v, current_cat)
+        for k in ("subcategories", "items", "materials", "rates", "children"):
+            child = node.get(k)
+            if isinstance(child, (dict, list)):
+                walk_sub(child, cat_name)
 
-    walk(payload)
+    cats = data.get("dashboardMaterialPricing") or []
+    if isinstance(cats, list):
+        for cat in cats:
+            if not isinstance(cat, dict):
+                continue
+            cat_name = str(
+                cat.get("category_name")
+                or cat.get("name")
+                or tab_hint
+            ).strip()
+            walk_sub(cat.get("subcategories") or [], cat_name)
+
     return rows
 
 
