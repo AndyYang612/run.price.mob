@@ -43,15 +43,13 @@ jobs:
             --title "MetalMandi 最新 PDF（$(date -u -d '+8 hours' '+%Y-%m-%d %H:%M') TST）" \
             --notes "NEW DELHI 最新金屬行情報價單（僅 PDF）"
 
-      - name: 推播下載連結到 LINE（需先設定 Secrets）
+      - name: 推播 Release 頁面連結到 LINE（需先設定 Secrets）
         if: env.LINE_CHANNEL_TOKEN != '' && env.LINE_USER_ID != ''
         env:
           LINE_CHANNEL_TOKEN: ${{ secrets.LINE_CHANNEL_TOKEN }}
           LINE_USER_ID: ${{ secrets.LINE_USER_ID }}
         run: |
-          PDF_NAME=$(basename "$(ls -t exports_mob/*.pdf | head -n 1)")
-          ENCODED_NAME=$(python3 -c "import urllib.parse, sys; print(urllib.parse.quote(sys.argv[1]))" "$PDF_NAME")
-          RELEASE_URL="https://github.com/${{ github.repository }}/releases/download/latest/${ENCODED_NAME}"
+          RELEASE_URL="https://github.com/${{ github.repository }}/releases/tag/latest"
           python3 -c "
           import os, requests
           url = 'https://api.line.me/v2/bot/message/push'
@@ -60,7 +58,7 @@ jobs:
               'to': os.environ['LINE_USER_ID'],
               'messages': [{
                   'type': 'text',
-                  'text': '印度金屬行情 PDF 已產出（點開後按分享可存到 Keep）：\n${RELEASE_URL}'
+                  'text': '印度金屬行情 PDF 已產出（點開後進 Assets 點 PDF，再按分享存到 Keep）：\n${RELEASE_URL}'
               }]
           }
           r = requests.post(url, headers=headers, json=payload, timeout=20)
