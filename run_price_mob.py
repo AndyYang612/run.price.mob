@@ -82,30 +82,71 @@ SUMMARY_PREFIXES = ("Al |", "Co |", "Ir |", "Br |")
 
 
 def select_city(page, target_city: str):
-    """在 MetalMandi 頁面上切換地區（支援 NEW DELHI / AHMEDABAD / KACHCHH）"""
-    print(f"      嘗試切換地區至：{target_city}", flush=True)
-    # 1. 若已經是目標地區就直接略過
-    # 2. 先點開右上角目前顯示的地區選單（常見預設值）
-    current_btn = page.get_by_text(re.compile(r"NEW DELHI|AHMEDABAD|KACHCHH", re.I)).first
-    if current_btn.count():
-        current_btn.click()
-        page.wait_for_timeout(1000)
+    """在 MetalMandi 頁面上切換地區，並印出實際狀態方便除錯"""
+    target = target_city.strip().upper()
+    print(f"      [地區切換] 目標：{target}", flush=True)
 
-    # 3. 依序嘗試用 role=option、role=menuitem、或純文字點選目標地區
-    for finder in [
-        lambda: page.get_by_role("option", name=re.compile(rf"^{re.escape(target_city)}$", re.I)),
-        lambda: page.get_by_role("menuitem", name=re.compile(rf"^{re.escape(target_city)}$", re.I)),
-        lambda: page.get_by_text(re.compile(rf"^{re.escape(target_city)}$", re.I)),
-    ]:
-        loc = finder()
-        if loc.count():
-            # 若有多個符合，通常跳出來的選單會在較後面的 DOM 節點
-            loc.last.click()
-            page.wait_for_timeout(1800)
-            print(f"      已點擊地區：{target_city}", flush=True)
-            return
+    # 1. 若有原生 <select>，優先嘗試
+    selects = page.locator("select")
+    for i in range(selects.count()):
+        sel = selects.nth(i)
+        opts = sel.locator("option")
+        for j in range(opts.count()):
+            val = (opts.nth(j).get_attribute("value") or "").strip()
+            lbl = (opts.nth(j).inner_text() or "").strip()
+            if target in val.upper() or target in lbl.upper():
+                sel.select_option(index=j)
+                page.wait_for_timeout(2500)
+                print(f"      [地區切換] 已透過 <select> 選取：{lbl or val}", flush=True)
+                return
 
-    print(f"      [警告] 找不到 {target_city} 選項，維持原頁面地區", flush=True)
+    # 2. 點開目前顯示的地區選單
+    header_trigger = page.locator("header, nav, main").get_by_text(
+        re.compile(r"NEW DELHI|AHMEDABAD|KACHCHH", re.I)
+    )
+    opened = False
+    if header_trigger.count():
+        try:
+            header_trigger.first.click(timeout=5000)
+            page.wait_for_timeout(1200)
+            opened = True
+            print("      [地區切換] 已點擊目前地區選單", flush=True)
+        except Exception as e:
+            print(f"      [地區切換] 點擊地區選單失敗：{e}", flush=True)
+
+    # 3. 在展開的清單中找目標地區
+    candidates = page.locator(
+        "[role='option'], [role='menuitem'], button, li, [class*='option'], [class*='item'], [class*='dropdown'] div"
+    )
+    clicked = False
+    for i in range(candidates.count()):
+        el = candidates.nth(i)
+        try:
+            if not el.is_visible():
+                continue
+            txt = " ".join((el.inner_text() or "").split()).upper()
+            if txt == target:
+                el.click(timeout=5000)
+                clicked = True
+                print(f"      [地區切換] 已點擊選項：{txt}", flush=True)
+                break
+        except Exception:
+            continue
+
+    if not clicked and not opened:
+        print(f"      [地區切換][警告] 未找到可點擊的 {target} 選單", flush=True)
+        return
+
+    # 4. 等待網路閒置與報價刷新
+    try:
+        page.wait_for_load_state("networkidle", timeout=15000)
+    except Exception:
+        pass
+    page.wait_for_timeout(2500)
+
+    # 5. 印出目前頁面上抓到的前幾行文字，確認是否已切過去
+    body_sample = " / ".join((page.locator("body").inner_text() or "").split()[:25])
+    print(f"      [地區切換] 切換後頁面摘要：{body_sample}", flush=True)
 
 
 def fetch_city_csv(stamp: str) -> Path:
@@ -277,34 +318,4 @@ def build_pdf(csv_path: Path, stamp_file: str, stamp_title: str) -> Path:
   <h2>MetalMandi 綜合行情報價單（{html_lib.escape(TARGET_CITY)}）— {html_lib.escape(stamp_title)}</h2>
   <div class="meta">
     資料來源：{html_lib.escape(csv_path.name)} ｜
-    匯率：1 INR = {INR_TO_TWD:.6f} TWD ｜ 1 INR = {INR_TO_USD:.7f} USD ｜
-    LME 銅基準：USD ${LME_CU_USD_MT:,.2f}/MT ｜ LME 鋁 3M 基準：USD ${LME_AL_3M_USD_MT:,.2f}/MT
-  </div>
-  <table>
-    <thead>
-      <tr>
-        <th>大類</th><th>品項</th><th>₹/kg</th><th>漲跌</th>
-        <th>TWD/kg</th><th>USD/MT</th><th>LME</th><th>佔 LME %</th><th>D 代碼／備註</th>
-      </tr>
-    </thead>
-    <tbody>{''.join(keep_rows)}</tbody>
-  </table>
-  <div class="foot">
-    註記：D-2604（整顆含殼馬達）需依銅／鋁／鐵比例折算並扣除絕緣與油脂損耗；D-2527 鐵系僅作地板價參考；
-    D-2603、D-2528、D-2509、D-2507、D-2502、D-2503 需另行拆解或專案詢價。
-  </div>
-</body></html>"""
-
-    pdf_path = OUT_DIR / f"印度金屬行情_{TARGET_CITY}({stamp_file}).pdf"
-    render_pdf_with_playwright(html_doc, pdf_path)
-    print(f"[3/3] 已產出 PDF：{pdf_path}", flush=True)
-    return pdf_path
-
-
-if __name__ == "__main__":
-    # 強制使用台灣時間 (UTC+8)，避免雲端主機顯示英國時間
-    tw_tz = timezone(timedelta(hours=8))
-    now = datetime.now(tw_tz)
-    csv_p = fetch_city_csv(now.strftime("%Y-%m-%d-%H-%M"))
-    pdf_p = build_pdf(csv_p, now.strftime("%Y_%m_%d_%H_%M"), now.strftime("%Y/%m/%d %H:%M"))
-    print("DONE:", csv_p, pdf_p, flush=True)
+    匯率：1 INR = {INR_TO_TWD:.
