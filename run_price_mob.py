@@ -130,33 +130,63 @@ def _collect_price_rows(payload, city_name: str, tab_hint: str = ""):
         ).strip()
 
     def fmt_price(node: dict) -> str:
-        for k in ("price_raw", "priceRange", "price_range", "rate_text", "display_price"):
-            v = node.get(k)
-            if v is not None and str(v).strip():
-                s = str(v).strip()
-                return s if "₹" in s else f"₹{s} /kg"
-
         unit = str(node.get("unit") or node.get("uom") or "kg").strip()
-        raw = None
-        for k in ("price", "rate", "minPrice", "min_price", "todayPrice", "current_price"):
+
+        # 優先吃高低價區間欄位（若同時存在）
+        for lk, hk in (
+            ("low_price_in_kgs", "high_price_in_kgs"),
+            ("min_price", "max_price"),
+            ("minPrice", "maxPrice"),
+        ):
+            lv, hv = node.get(lk), node.get(hk)
+            if lv is not None and hv is not None and str(lv).strip() and str(hv).strip():
+                if str(lv) != str(hv):
+                    return f"₹{str(lv).strip()}-{str(hv).strip()} /{unit}"
+                return f"₹{str(lv).strip()} /{unit}"
+
+        for k in (
+            "has_only_high_price_in_kgs",
+            "high_price_in_kgs",
+            "price_in_kgs",
+            "price_raw",
+            "priceRange",
+            "price_range",
+            "rate_text",
+            "display_price",
+            "price",
+            "rate",
+            "todayPrice",
+            "current_price",
+        ):
             v = node.get(k)
             if v is not None and not isinstance(v, (dict, list)) and str(v).strip():
-                raw = str(v).strip()
-                break
-        if raw is None:
-            return ""
-        if raw.startswith("₹"):
-            return re.sub(r"\s+", " ", raw)
-        max_p = node.get("maxPrice") or node.get("max_price")
-        if max_p is not None and str(max_p).strip() and str(max_p) != raw:
-            return f"₹{raw}-{str(max_p).strip()} /{unit}"
-        return f"₹{raw} /{unit}"
+                s = str(v).strip()
+                if "₹" in s:
+                    return re.sub(r"\s+", " ", s)
+                return f"₹{s} /{unit}"
+        return ""
 
     def fmt_change(node: dict) -> str:
-        for k in ("change_pct", "changePct", "changePercent", "percentage_change", "change", "delta"):
+        for k in (
+            "percentage_change",
+            "change_pct",
+            "changePct",
+            "changePercent",
+            "change",
+            "delta",
+        ):
             v = node.get(k)
             if v is not None and not isinstance(v, (dict, list)) and str(v).strip():
-                return str(v).strip()
+                s = str(v).strip()
+                if "▲" in s or "▼" in s:
+                    return s
+                try:
+                    num = float(s.replace("%", ""))
+                    arrow = "▲" if num > 0 else ("▼" if num < 0 else "")
+                    sign = "+" if num > 0 else ""
+                    return f"{arrow}{sign}{num:.2f}%"
+                except ValueError:
+                    return s if s.endswith("%") else f"{s}%"
         return ""
 
     def walk_sub(node, cat_name: str):
@@ -268,24 +298,6 @@ def fetch_city_csv(stamp: str) -> Path:
                         json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
                     )
                     break
-                else:
-                    d = data.get("data") if isinstance(data, dict) else {}
-                    if isinstance(d, dict):
-                        cats = d.get("dashboardMaterialPricing") or []
-                        cat0 = cats[0] if isinstance(cats, list) and cats else {}
-                        subs = (cat0.get("subcategories") or []) if isinstance(cat0, dict) else []
-                        sub0 = subs[0] if isinstance(subs, list) and subs else None
-                        print(
-                            "      [API_DEBUG]",
-                            "data_keys=", list(d.keys()),
-                            "cats_len=", len(cats) if isinstance(cats, list) else type(cats),
-                            "cat0_keys=", list(cat0.keys()) if isinstance(cat0, dict) else None,
-                            "cat0_name=", cat0.get("category_name") if isinstance(cat0, dict) else None,
-                            "sub0=", sub0,
-                            flush=True,
-                        )
-                    else:
-                        print("      [API_DEBUG] raw_type=", type(data), str(data)[:300], flush=True)
 
         if not records:
             print("      [備援] API 未取得結構化報價，改由 DOM 卡片擷取", flush=True)
