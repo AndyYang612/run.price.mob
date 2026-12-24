@@ -2,6 +2,17 @@ name: run.price.mob
 
 on:
   workflow_dispatch:
+    inputs:
+      city:
+        description: '選擇要抓取的印度地區'
+        required: true
+        default: 'NEW DELHI'
+        type: choice
+        options:
+          - NEW DELHI
+          - Kachchh
+          - Ahmedabad
+          - ALL
 
 permissions:
   contents: write
@@ -29,32 +40,44 @@ jobs:
           playwright install chromium
           playwright install-deps chromium
 
-      - name: 執行 run_price_mob.py
-        run: python run_price_mob.py
+      - name: 執行 run_price_mob.py（依所選地區）
+        env:
+          SELECTED_CITY: ${{ github.event.inputs.city }}
+        run: |
+          if [ "$SELECTED_CITY" = "ALL" ]; then
+            for C in "NEW DELHI" "Kachchh" "Ahmedabad"; do
+              echo "=== 開始抓取：$C ==="
+              TARGET_CITY="$C" python run_price_mob.py
+            done
+          else
+            echo "=== 開始抓取：$SELECTED_CITY ==="
+            TARGET_CITY="$SELECTED_CITY" python run_price_mob.py
+          fi
 
-      - name: 僅發布 PDF 到 GitHub Releases（覆蓋 latest）
+      - name: 發布 PDF 到 GitHub Releases（覆蓋 latest）
         env:
           GH_TOKEN: ${{ github.token }}
+          SELECTED_CITY: ${{ github.event.inputs.city }}
         run: |
-          PDF_PATH=$(ls -t exports_mob/*.pdf | head -n 1)
-          echo "發布檔案：$PDF_PATH"
           gh release delete latest --yes --cleanup-tag 2>/dev/null || true
-          gh release create latest "$PDF_PATH" \
-            --title "MetalMandi 最新 PDF（$(date -u -d '+8 hours' '+%Y-%m-%d %H:%M') TST）" \
-            --notes "NEW DELHI 最新金屬行情報價單（僅 PDF）"
+          PDF_FILES=(exports_mob/*.pdf)
+          echo "準備發布檔案：${PDF_FILES[@]}"
+          gh release create latest "${PDF_FILES[@]}" \
+            --title "MetalMandi 最新 PDF（${SELECTED_CITY} | $(date -u -d '+8 hours' '+%Y-%m-%d %H:%M') TST）" \
+            --notes "地區：${SELECTED_CITY} 最新金屬行情報價單（僅 PDF）"
 
       - name: 推播 Release 頁面連結到 LINE（需先設定 Secrets）
         if: env.LINE_CHANNEL_TOKEN != '' && env.LINE_USER_ID != ''
         env:
           LINE_CHANNEL_TOKEN: ${{ secrets.LINE_CHANNEL_TOKEN }}
           LINE_USER_ID: ${{ secrets.LINE_USER_ID }}
+          SELECTED_CITY: ${{ github.event.inputs.city }}
         run: |
-          PDF_PATH=$(ls -t exports_mob/*.pdf | head -n 1)
-          PDF_NAME=$(basename "$PDF_PATH")
           PAGE_URL="https://github.com/${{ github.repository }}/releases/tag/latest"
+          PDF_NAMES=$(ls exports_mob/*.pdf | xargs -n 1 basename | paste -sd ", " -)
           python3 -c "
           import os, sys, requests
-          pdf_name, page_url = sys.argv[1], sys.argv[2]
+          city, pdf_names, page_url = sys.argv[1], sys.argv[2], sys.argv[3]
           url = 'https://api.line.me/v2/bot/message/push'
           headers = {
               'Authorization': f'Bearer {os.environ[\"LINE_CHANNEL_TOKEN\"]}',
@@ -64,13 +87,13 @@ jobs:
               'to': os.environ['LINE_USER_ID'],
               'messages': [{
                   'type': 'text',
-                  'text': f'印度金屬行情 PDF 已產出：{pdf_name}\n點開後進 Assets 下載，再按分享存到 Keep：\n{page_url}'
+                  'text': f'印度金屬行情 PDF 已產出（{city}）：\n{pdf_names}\n點開後進 Assets 下載，再按分享存到 Keep：\n{page_url}'
               }]
           }
           r = requests.post(url, headers=headers, json=payload, timeout=20)
           print('LINE push status:', r.status_code, r.text)
           r.raise_for_status()
-          " "$PDF_NAME" "$PAGE_URL"
+          " "$SELECTED_CITY" "$PDF_NAMES" "$PAGE_URL"
 
       - name: 夾帶 PDF 寄送到 Gmail（需先設定 Secrets）
         if: env.GMAIL_USER != '' && env.GMAIL_APP_PASSWORD != '' && env.GMAIL_TO != ''
@@ -78,27 +101,29 @@ jobs:
           GMAIL_USER: ${{ secrets.GMAIL_USER }}
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
           GMAIL_TO: ${{ secrets.GMAIL_TO }}
+          SELECTED_CITY: ${{ github.event.inputs.city }}
         run: |
-          PDF_PATH=$(ls -t exports_mob/*.pdf | head -n 1)
           PAGE_URL="https://github.com/${{ github.repository }}/releases/tag/latest"
           python3 -c "
-          import os, smtplib, sys
+          import glob, os, smtplib, sys
           from email.message import EmailMessage
 
-          pdf_path, page_url = sys.argv[1], sys.argv[2]
-          pdf_name = os.path.basename(pdf_path)
+          city, page_url = sys.argv[1], sys.argv[2]
+          pdf_paths = sorted(glob.glob('exports_mob/*.pdf'))
+          pdf_names = [os.path.basename(p) for p in pdf_paths]
 
           msg = EmailMessage()
-          msg['Subject'] = f'印度金屬行情 PDF：{pdf_name}'
+          msg['Subject'] = f'印度金屬行情 PDF（{city}）：' + ', '.join(pdf_names)
           msg['From'] = os.environ['GMAIL_USER']
           msg['To'] = os.environ['GMAIL_TO']
-          msg.set_content(f'最新印度金屬行情 PDF 已產出，請見附件。\n\nGitHub Release 頁面：{page_url}')
+          msg.set_content(f'最新印度金屬行情 PDF（{city}）已產出，請見附件。\n\nGitHub Release 頁面：{page_url}')
 
-          with open(pdf_path, 'rb') as f:
-              msg.add_attachment(f.read(), maintype='application', subtype='pdf', filename=pdf_name)
+          for pdf_path in pdf_paths:
+              with open(pdf_path, 'rb') as f:
+                  msg.add_attachment(f.read(), maintype='application', subtype='pdf', filename=os.path.basename(pdf_path))
 
           with smtplib.SMTP_SSL('smtp.gmail.com', 465, timeout=30) as smtp:
               smtp.login(os.environ['GMAIL_USER'], os.environ['GMAIL_APP_PASSWORD'])
               smtp.send_message(msg)
-          print('Gmail sent:', pdf_name)
-          " "$PDF_PATH" "$PAGE_URL"
+          print('Gmail sent:', pdf_names)
+          " "$SELECTED_CITY" "$PAGE_URL"
