@@ -43,7 +43,7 @@ jobs:
             --title "MetalMandi 最新 PDF（$(date -u -d '+8 hours' '+%Y-%m-%d %H:%M') TST）" \
             --notes "NEW DELHI 最新金屬行情報價單（僅 PDF）"
 
-      - name: 推播 PDF 檔案本身到 LINE（需先設定 Secrets）
+      - name: 推播 Release 頁面連結到 LINE（需先設定 Secrets）
         if: env.LINE_CHANNEL_TOKEN != '' && env.LINE_USER_ID != ''
         env:
           LINE_CHANNEL_TOKEN: ${{ secrets.LINE_CHANNEL_TOKEN }}
@@ -51,12 +51,10 @@ jobs:
         run: |
           PDF_PATH=$(ls -t exports_mob/*.pdf | head -n 1)
           PDF_NAME=$(basename "$PDF_PATH")
-          ENCODED_NAME=$(python3 -c "import urllib.parse, sys; print(urllib.parse.quote(sys.argv[1]))" "$PDF_NAME")
-          FILE_URL="https://github.com/${{ github.repository }}/releases/download/latest/${ENCODED_NAME}"
-          echo "推播網址：$FILE_URL"
+          PAGE_URL="https://github.com/${{ github.repository }}/releases/tag/latest"
           python3 -c "
           import os, sys, requests
-          pdf_name, file_url = sys.argv[1], sys.argv[2]
+          pdf_name, page_url = sys.argv[1], sys.argv[2]
           url = 'https://api.line.me/v2/bot/message/push'
           headers = {
               'Authorization': f'Bearer {os.environ[\"LINE_CHANNEL_TOKEN\"]}',
@@ -65,11 +63,42 @@ jobs:
           payload = {
               'to': os.environ['LINE_USER_ID'],
               'messages': [{
-                  'type': 'file',
-                  'title': pdf_name,
-                  'originalContentUrl': file_url
+                  'type': 'text',
+                  'text': f'印度金屬行情 PDF 已產出：{pdf_name}\n點開後進 Assets 下載，再按分享存到 Keep：\n{page_url}'
               }]
           }
           r = requests.post(url, headers=headers, json=payload, timeout=20)
           print('LINE push status:', r.status_code, r.text)
-          " "$PDF_NAME" "$FILE_URL"
+          r.raise_for_status()
+          " "$PDF_NAME" "$PAGE_URL"
+
+      - name: 夾帶 PDF 寄送到 Gmail（需先設定 Secrets）
+        if: env.GMAIL_USER != '' && env.GMAIL_APP_PASSWORD != '' && env.GMAIL_TO != ''
+        env:
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          GMAIL_TO: ${{ secrets.GMAIL_TO }}
+        run: |
+          PDF_PATH=$(ls -t exports_mob/*.pdf | head -n 1)
+          PAGE_URL="https://github.com/${{ github.repository }}/releases/tag/latest"
+          python3 -c "
+          import os, smtplib, sys
+          from email.message import EmailMessage
+
+          pdf_path, page_url = sys.argv[1], sys.argv[2]
+          pdf_name = os.path.basename(pdf_path)
+
+          msg = EmailMessage()
+          msg['Subject'] = f'印度金屬行情 PDF：{pdf_name}'
+          msg['From'] = os.environ['GMAIL_USER']
+          msg['To'] = os.environ['GMAIL_TO']
+          msg.set_content(f'最新印度金屬行情 PDF 已產出，請見附件。\n\nGitHub Release 頁面：{page_url}')
+
+          with open(pdf_path, 'rb') as f:
+              msg.add_attachment(f.read(), maintype='application', subtype='pdf', filename=pdf_name)
+
+          with smtplib.SMTP_SSL('smtp.gmail.com', 465, timeout=30) as smtp:
+              smtp.login(os.environ['GMAIL_USER'], os.environ['GMAIL_APP_PASSWORD'])
+              smtp.send_message(msg)
+          print('Gmail sent:', pdf_name)
+          " "$PDF_PATH" "$PAGE_URL"
