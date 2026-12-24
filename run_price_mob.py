@@ -88,9 +88,21 @@ def _read_price_snapshot(page) -> str:
         re.I,
     )
     if m:
-        return f"Laal Maal {re.sub(r'\\s+', ' ', m.group(1))}"
+        return f"Laal Maal {re.sub(r'\s+', ' ', m.group(1))}"
     prices = PRICE_RE.findall(body)
     return " / ".join(prices[:3]) if prices else "未抓到"
+
+
+def _wait_for_city_update(page, before_snap: str, timeout_s: float = 8.0):
+    deadline = datetime.now().timestamp() + timeout_s
+    while datetime.now().timestamp() < deadline:
+        page.wait_for_timeout(400)
+        now_snap = _read_price_snapshot(page)
+        if now_snap != "未抓到" and now_snap != before_snap:
+            page.wait_for_timeout(1500)
+            return now_snap
+    page.wait_for_timeout(1800)
+    return _read_price_snapshot(page)
 
 
 def select_city(page, target_city: str):
@@ -105,20 +117,19 @@ def select_city(page, target_city: str):
     matched_responses = []
 
     def on_response(resp):
-        if resp.request.resource_type in ("fetch", "xhr"):
+        if resp.request.resource_type in ("fetch", "xhr") and "dashboard-pricing" in resp.url:
             matched_responses.append(f"{resp.status} {resp.url}")
 
     page.on("response", on_response)
     try:
-        # 1. 印出頁面上所有包含城市關鍵字的可見元素（不限 button）
         debug_els = page.evaluate(
             """() => {
-                const re = /NEW DELHI|AHMEDABAD|KACHCHH/i;
+                const re = /NEW DELHI|AHMEDABAD|KACHCHH|CHANGE CITY/i;
                 return Array.from(document.querySelectorAll('*'))
                     .filter(el => el.children.length === 0 || el.tagName === 'BUTTON')
                     .map(el => {
                         const r = el.getBoundingClientRect();
-                        const t = (el.innerText || '').replace(/\\s+/g, ' ').trim();
+                        const t = (el.innerText || '').replace(/\s+/g, ' ').trim();
                         return {
                             tag: el.tagName,
                             t,
@@ -133,9 +144,8 @@ def select_city(page, target_city: str):
         )
         print(f"      [地區切換] 城市相關元素：{debug_els}", flush=True)
 
-        # 2. 嘗試用 Playwright 點開目前顯示的地區選單
         opened = False
-        for pat in [r"NEW DELHI", r"AHMEDABAD", r"KACHCHH"]:
+        for pat in [r"NEW DELHI", r"AHMEDABAD", r"KACHCHH", r"Change City"]:
             loc = page.locator("button, [role='button']").filter(has_text=re.compile(pat, re.I))
             for i in range(loc.count()):
                 el = loc.nth(i)
@@ -153,7 +163,6 @@ def select_city(page, target_city: str):
 
         page.wait_for_timeout(1200)
 
-        # 3. 在展開的清單中找目標城市（優先精準比對，再用包含比對）
         clicked = False
         for exact in (True, False):
             pattern = (
@@ -174,7 +183,14 @@ def select_city(page, target_city: str):
                     if not box or box["height"] > 80:
                         continue
                     el.scroll_into_view_if_needed(timeout=3000)
-                    el.click(force=True, timeout=5000)
+                    try:
+                        with page.expect_response(
+                            lambda r: "dashboard-pricing" in r.url and r.status == 200,
+                            timeout=6000,
+                        ):
+                            el.click(force=True, timeout=5000)
+                    except Exception:
+                        el.click(force=True, timeout=5000)
                     clicked = True
                     print(f"      [地區切換] 已點擊目標城市：{target} (exact={exact}, idx={i})", flush=True)
                     break
@@ -186,21 +202,14 @@ def select_city(page, target_city: str):
         if not clicked:
             print(f"      [地區切換][警告] 未點擊到 {target}", flush=True)
 
-        # 4. 等待載入遮罩消失與價格變動
         try:
             page.locator("div.opacity-70").wait_for(state="detached", timeout=10000)
         except Exception:
             pass
 
-        for _ in range(20):
-            page.wait_for_timeout(500)
-            now_snap = _read_price_snapshot(page)
-            if now_snap != "未抓到" and now_snap != before_snap:
-                break
-
-        after_snap = _read_price_snapshot(page)
+        after_snap = _wait_for_city_update(page, before_snap, timeout_s=8.0)
         print(f"      [地區切換] 切換後：{after_snap}", flush=True)
-        print(f"      [地區切換] XHR/Fetch 請求：{matched_responses[-8:]}", flush=True)
+        print(f"      [地區切換] dashboard-pricing 請求：{matched_responses[-6:]}", flush=True)
     except Exception as e:
         print(f"      [地區切換][例外略過] {e}", flush=True)
     finally:
